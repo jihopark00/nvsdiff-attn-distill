@@ -150,10 +150,14 @@ opt_cfg:
   max_grad_norm: 1.0
 
 vggt_visualize:
+  out_root: 'vis_vggt_re10k'
+  exp_name: 'naive_100k_square'
   mode: "pointmap" # "attention", "track_head", "pointmap"
-  temperature: 0.01
+  temperature: 0.0001
   view_select: false # select scene
-  coord_select: true # select coordinate
+  coord_select: false # select coordinate
+  coord_per_frame: true
+  reproduce_coords_dir: '/mnt/data1/jiho/vggt-nvs/nvsdiff-attn-distill/vis_attn_re10k/2025-10-15_16-13-21/naive_100k/full/999'
   nframe: 3
   cross_only: false
   inference_view_range: 25
@@ -164,5 +168,5 @@ vggt_visualize:
   ref_tgt_split_softmax: false
   start_data_idx: 51
   end_data_idx: 100
-  idx_set: [4] #[0, 13, 36, 41, 65, 73, 75, 80, 90] # if empty, use all indices in the dataset
+  idx_set: [33, 39, 58, 63, 67, 120, 130] #[0, 13, 36, 41, 65, 73, 75, 80, 90] # if empty, use all indices in the dataset
   # good example: 0, 36, 73
