@@ -28,6 +28,7 @@ crop_transform = transforms.Compose([
 
 RE10K_MINSEOP_URL1 = "/mnt/data1/minseop/realestate_wds" 
 RE10K_MINSEOP_URL2 = "/mnt/data2/minseop/realestate_train_wds"
+
 def transform_numpy(array):
     """
     Transform a NumPy array image by:
@@ -70,7 +71,7 @@ def transform_numpy(array):
     return array
 
 
-def postprocess_vggt_mvgen(sample, num_viewpoints=3, min_view_range=5, max_view_range=15, 
+def postprocess_re10k_mvgen(sample, num_viewpoints=3, min_view_range=5, max_view_range=15, 
                            inference=False, inference_view_range=6,
                            get_square_extrinsic=False, **kwargs):
     '''
@@ -107,6 +108,15 @@ def postprocess_vggt_mvgen(sample, num_viewpoints=3, min_view_range=5, max_view_
         points = sample["pointmap.npy"]
         intrinsic = sample["intrinsic.npy"]
         extrinsic = sample["extrinsic.npy"]
+        if points.shape[0] != num_frames:
+            print(f"wds: points shape[0] != num_frames, {points.shape[0]}, {num_frames}, {sample['__key__']}")
+            return None
+        if intrinsic.shape[0] != num_frames:
+            print(f"wds: intrinsic shape[0] != num_frames, {intrinsic.shape[0]}, {num_frames}, {sample['__key__']}")
+            return None
+        if extrinsic.shape[0] != num_frames:
+            print(f"wds: extrinsic shape[0] != num_frames, {extrinsic.shape[0]}, {num_frames}, {sample['__key__']}")
+            return None
         extrinsic = torch.tensor(extrinsic)[idxs]
         if get_square_extrinsic:
             if extrinsic.shape[-2] == 3:
@@ -116,24 +126,36 @@ def postprocess_vggt_mvgen(sample, num_viewpoints=3, min_view_range=5, max_view_
                 extrinsic = new_extrinsic
 
         images = []
+        images_original = []
         for i in idxs:
             image_key = image_list[i]
+            images_original.append(sample[image_key])
             images.append(crop_transform(sample[image_key]))
-        
 
+        # orig_H, orig_W = images_original[0].size[1], images_original[0].size[0] # PIL, assume all resolution are same
+        
         intri = torch.tensor(intrinsic[idxs])
-        # new intri for 512 512 (TODO could be more simplified)
-        intri_h, intri_w = 2*intri[..., 0, 2], 2*intri[..., 1, 2]
-        fov_h = 2 * torch.atan((intri_h / 2) / intri[..., 1, 1])
-        fov_w = 2 * torch.atan((intri_w / 2) / intri[..., 0, 0])
-        H, W = 512, 512
-        fy = (H / 2.0) / torch.tan(fov_h / 2.0)
-        fx = (W / 2.0) / torch.tan(fov_w / 2.0)
+        fx, fy, cx, cy = intri[...,0,0], intri[...,1,1], intri[...,0,2], intri[...,1,2]
+        # 1) crop
+        '''not using resolution from image, because of resolution mismatch between image-intrinsic''' 
+        # crop_size = min(orig_H, orig_W)
+        orig_W, orig_H = cx*2, cy*2 
+        crop_size = torch.min(orig_W, orig_H)
+        crop_cx, crop_cy= (orig_W - crop_size) / 2, (orig_H - crop_size) / 2
+        cx -= crop_cx
+        cy -= crop_cy
+        # 2) resize to 512
+        resize_fx = resize_fy = 512 / crop_size
+        fx *= resize_fx
+        fy *= resize_fy
+        cx *= resize_fx
+        cy *= resize_fy
+
         intri_new = torch.zeros(intri.shape[:-2] + (3, 3))
         intri_new[..., 0, 0] = fx
         intri_new[..., 1, 1] = fy
-        intri_new[..., 0, 2] = W / 2
-        intri_new[..., 1, 2] = H / 2
+        intri_new[..., 0, 2] = cx
+        intri_new[..., 1, 2] = cy
         intri_new[..., 2, 2] = 1.0  # Set the homogeneous coordinate to 1
         intri = intri_new
         
@@ -142,12 +164,140 @@ def postprocess_vggt_mvgen(sample, num_viewpoints=3, min_view_range=5, max_view_
         output = dict(image=images, point_map=pts, intrinsic=intri, extrinsic=extrinsic, idx=torch.tensor(idxs))
         #   intrinsic_original = intrinsic[
         # print(f"wds Inference: nothing occured , {sample['__key__']}, num_frames: {num_frames}, num_viewpoints: {num_viewpoints}, min_view_range: {min_view_range}, max_view_range: {max_view_range}")
+        
+        # print("ext shape :",  sample["extrinsic.npy"].shape)
         return output
     
-    except:
+    except Exception as e:
+        print("Exception type:", type(e))
+        print("Exception message:", e)
+        # import traceback
+        # traceback.print_exc()
         if inference:
             print(f"wds Inference: exception occured , {sample['__key__']}, num_frames: {num_frames}, num_viewpoints: {num_viewpoints}")
             # raise ValueError("Inference error, please check")
+        else:
+            print(f"wds Training: exception occured , {sample.get('__key__', 'unknown')}, num_frames: {num_frames}, num_viewpoints: {num_viewpoints}")
+        return None
+    
+def postprocess_re10k_mvgen_dino(sample, num_viewpoints=3, min_view_range=5, max_view_range=15, 
+                           inference=False, inference_view_range=6,
+                           get_square_extrinsic=False, **kwargs):
+    '''
+        First, sample (view_range) from [min_view_range, max_view_range]
+        Then, sample (num_viewpoints) frames among (view_range) frames
+    '''
+    assert num_viewpoints > 2, "num_viewpoints should be greater than 2"
+    
+    try:
+        image_list = [obj for obj in sample.keys() if "frame" in obj]
+        image_list = sorted(image_list, key=lambda x : int(x.split("_")[-1][:-4]))
+        num_frames = len(image_list)
+        
+        if not inference:
+            min_view_range = max(min_view_range, num_viewpoints)
+            max_view_range = min(max_view_range, num_frames - 1)
+            if max_view_range < min_view_range:
+                # print(f"wds: max_view_range < min_view_range, {max_view_range}, {min_view_range}, {num_frames}")
+                return None
+            view_range = random.randint(min_view_range, max_view_range)
+            if num_frames <= view_range:
+                # print(f"wds: num_frames <= view_range, {num_frames}, {view_range}")
+                return None
+            start = random.randint(0, num_frames - view_range - 1)
+            end = start + view_range
+            sampled_frames = random.sample(range(start + 1, end), num_viewpoints-2)
+            idxs = [start, end] + sampled_frames
+            idxs = sorted(idxs)
+        else:
+            max_view_point = min(num_frames, inference_view_range)
+            idxs = np.linspace(0, max_view_point - 1, num_viewpoints, dtype=int).tolist()
+
+            
+        points = sample["pointmap.npy"]
+        intrinsic = sample["intrinsic.npy"]
+        extrinsic = sample["extrinsic.npy"]
+        if points.shape[0] != num_frames:
+            print(f"wds: points shape[0] != num_frames, {points.shape[0]}, {num_frames}, {sample['__key__']}")
+            return None
+        if intrinsic.shape[0] != num_frames:
+            print(f"wds: intrinsic shape[0] != num_frames, {intrinsic.shape[0]}, {num_frames}, {sample['__key__']}")
+            return None
+        if extrinsic.shape[0] != num_frames:
+            print(f"wds: extrinsic shape[0] != num_frames, {extrinsic.shape[0]}, {num_frames}, {sample['__key__']}")
+            return None
+        extrinsic = torch.tensor(extrinsic)[idxs]
+        if get_square_extrinsic:
+            if extrinsic.shape[-2] == 3:
+                new_extrinsic = torch.zeros((num_viewpoints, 4, 4), device=extrinsic.device, dtype=extrinsic.dtype)
+                new_extrinsic[:, :3, :4] = extrinsic
+                new_extrinsic[:, 3, 3] = 1.0
+                extrinsic = new_extrinsic
+
+        images = []
+        images_original = []
+        for i in idxs:
+            image_key = image_list[i]
+            images_original.append(sample[image_key])
+            images.append(crop_transform(sample[image_key]))
+
+        # orig_H, orig_W = images_original[0].size[1], images_original[0].size[0] # PIL, assume all resolution are same
+        
+        intri = torch.tensor(intrinsic[idxs])
+        fx, fy, cx, cy = intri[...,0,0], intri[...,1,1], intri[...,0,2], intri[...,1,2]
+        # 1) crop
+        '''not using resolution from image, because of resolution mismatch between image-intrinsic''' 
+        # crop_size = min(orig_H, orig_W)
+        orig_W, orig_H = cx*2, cy*2 
+        crop_size = torch.min(orig_W, orig_H)
+        crop_cx, crop_cy= (orig_W - crop_size) / 2, (orig_H - crop_size) / 2
+        cx -= crop_cx
+        cy -= crop_cy
+        # 2) resize to 512
+        resize_fx = resize_fy = 512 / crop_size
+        fx *= resize_fx
+        fy *= resize_fy
+        cx *= resize_fx
+        cy *= resize_fy
+
+        intri_new = torch.zeros(intri.shape[:-2] + (3, 3))
+        intri_new[..., 0, 0] = fx
+        intri_new[..., 1, 1] = fy
+        intri_new[..., 0, 2] = cx
+        intri_new[..., 1, 2] = cy
+        intri_new[..., 2, 2] = 1.0  # Set the homogeneous coordinate to 1
+        intri = intri_new
+        
+        images = torch.stack(images)
+        pts = transform_numpy(points[idxs])
+
+        feat = sample.get("dino_tokens", None)
+        if feat is not None and not torch.is_tensor(feat):
+            feat = torch.from_numpy(feat) # (V, N, D)
+            V,N,D = feat.size
+            H = int(torch.sqrt(N))
+            W = H
+            feat = feat.reshape(V, H, W, D)
+            feat = feat[idxs]
+            
+        output = dict(image=images, point_map=pts, intrinsic=intri, extrinsic=extrinsic, idx=torch.tensor(idxs), dino_feat = feat)
+
+        #   intrinsic_original = intrinsic[
+        # print(f"wds Inference: nothing occured , {sample['__key__']}, num_frames: {num_frames}, num_viewpoints: {num_viewpoints}, min_view_range: {min_view_range}, max_view_range: {max_view_range}")
+        
+        # print("ext shape :",  sample["extrinsic.npy"].shape)
+        return output
+    
+    except Exception as e:
+        print("Exception type:", type(e))
+        print("Exception message:", e)
+        # import traceback
+        # traceback.print_exc()
+        if inference:
+            print(f"wds Inference: exception occured , {sample['__key__']}, num_frames: {num_frames}, num_viewpoints: {num_viewpoints}")
+            # raise ValueError("Inference error, please check")
+        else:
+            print(f"wds Training: exception occured , {sample.get('__key__', 'unknown')}, num_frames: {num_frames}, num_viewpoints: {num_viewpoints}")
         return None
 
 def build_re10k_wds(
@@ -182,7 +332,7 @@ def build_re10k_wds(
                     urls.append(os.path.join(root, file))
 
 
-    postprocess_fn = partial(postprocess_vggt_mvgen, num_viewpoints=num_viewpoints, min_view_range=min_view_range, max_view_range=max_view_range, inference= inference, inference_view_range = inference_view_range, **process_kwargs)
+    postprocess_fn = partial(postprocess_re10k_mvgen, num_viewpoints=num_viewpoints, min_view_range=min_view_range, max_view_range=max_view_range, inference= inference, inference_view_range = inference_view_range, **process_kwargs)
     
     dataset = (wds.WebDataset(urls, 
                         resampled=resampled,
@@ -196,6 +346,5 @@ def build_re10k_wds(
                 .with_length(dataset_length)
                 .with_epoch(dataset_length)
         )
-    
     return dataset
 
