@@ -637,7 +637,7 @@ def parse_args():
     parser.add_argument("--checkpointing_last_steps", type=int, default=5000 )
     parser.add_argument("--resume_from_last", action="store_true")
 
-    parser.add_argument("--autocast_bf32_on_distill", action="store_true")
+    parser.add_argument("--autocast_fp32_on_distill", action="store_true")
 
     args = parser.parse_args()
     env_local_rank = int(os.environ.get("LOCAL_RANK", -1))
@@ -1040,7 +1040,10 @@ def main():
         args.mixed_precision = accelerator.mixed_precision
         logger.info("MixedPrecision: BF16 training!")
     
-    distill_weight_dtype = torch.float32 if args.autocast_bf32_on_distill else weight_dtype
+    distill_weight_dtype = weight_dtype
+    if args.autocast_fp32_on_distill:
+        distill_weight_dtype = torch.float32
+        logger.info("MixedPrecision: float32 for distillation!")
 
 
 
@@ -1587,7 +1590,7 @@ def main():
                             distill_loss =  ref_query_distill_loss + tgt_query_distill_loss # TODO: weight?
                             if torch.isnan(distill_loss).any().item():
                                 accelerator.print("NaN in distill_loss, skip this layer distill...")
-                                del distill_loss, tgt_query_distill_loss
+                                # del distill_loss, tgt_query_distill_loss # don't remove, error while logging
                                 torch.cuda.empty_cache()
                                 continue
                             distill_loss_name_dict[idx] = f"train/distill_loss/unet{unet_layer}_vggt{vggt_layer}" # for log

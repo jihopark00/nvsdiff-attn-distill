@@ -151,13 +151,16 @@ opt_cfg:
 
 vggt_visualize:
   out_root: 'vis_vggt_re10k'
-  exp_name: 'naive_100k_square'
+  exp_name: 'point_cos_grid_query_recon'
   mode: "pointmap" # "attention", "track_head", "pointmap"
+  grid_query: true
+  grid_size: 32
   temperature: 0.0001
   view_select: false # select scene
   coord_select: false # select coordinate
   coord_per_frame: true
-  reproduce_coords_dir: '/mnt/data1/jiho/vggt-nvs/nvsdiff-attn-distill/vis_attn_re10k/2025-10-15_16-13-21/naive_100k/full/999'
+  # reproduce_coords_dir: '/mnt/data1/jiho/vggt-nvs/nvsdiff-attn-distill/vis_attn_re10k/2025-10-24_11-15-13/naive_100k_inpainting/per_view/999'
+  reproduce_coords_dir: '/mnt/data1/jiho/vggt-nvs/nvsdiff-attn-distill/vis_attn_re10k/2025-10-27_11-22-51/naive_100k_recon/per_view/999'
   nframe: 3
   cross_only: false
   inference_view_range: 25
@@ -166,7 +169,10 @@ vggt_visualize:
   save_stack: false
   per_view: true
   ref_tgt_split_softmax: false
-  start_data_idx: 51
-  end_data_idx: 100
-  idx_set: [33, 39, 58, 63, 67, 120, 130] #[0, 13, 36, 41, 65, 73, 75, 80, 90] # if empty, use all indices in the dataset
-  # good example: 0, 36, 73
+  start_data_idx:
+  end_data_idx:
+  idx_set: [2, 16, 38, 60,    27, 33, 49, 58, 66, 80, 88] # if empty, use all indices in the dataset
+
+  # inpainting: [3, 4, 24, 29, 34, 55, 74, 78,   54, 81, 82, 86, 100]
+  # recon: [2, 16, 38, 60,    27, 33, 49, 58, 66, 80, 88]
+  # [... good case,    bad case, ...]
